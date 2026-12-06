@@ -14,7 +14,7 @@ variable "SUPERVISOR_VERSION" {
 
 # renovate: datasource=github-releases depName=maxlerebourg/crowdsec-bouncer-traefik-plugin
 variable "CROWDSEC_PLUGIN_VERSION" {
-  default = "v1.8.2"
+  default = "v1.8.3"
 }
 
 # renovate: datasource=github-releases depName=M-S-Software-Engineering-AG/env2yml
