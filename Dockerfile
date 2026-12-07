@@ -1,17 +1,3 @@
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS certwatcher
-
-ARG TARGETOS
-ARG TARGETARCH
-ARG TARGETVARIANT
-
-WORKDIR /certwatcher
-
-COPY go.mod .
-COPY certwatcher/ certwatcher/
-
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
-    go build -o /out/certwatcher ./certwatcher
-
 FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS access-log-exporter
 
 ARG TARGETOS
@@ -32,7 +18,6 @@ ARG TARGETARCH
 ARG TARGETVARIANT
 ARG TRAEFIK_VERSION
 ARG SUPERVISOR_VERSION
-ARG HEALTHCHECK_VERSION
 ARG CROWDSEC_PLUGIN_VERSION
 ARG ENV2YML_VERSION
 
@@ -54,11 +39,7 @@ RUN curl -fsSL -o container-supervisor \
 RUN curl -fsSL -o env2yml \
     https://github.com/M-S-Software-Engineering-AG/env2yml/releases/download/$ENV2YML_VERSION/env2yml-linux-$TARGETARCH$TARGETVARIANT \
     && chmod +x env2yml
-COPY --from=certwatcher /out/certwatcher ./certwatcher
 COPY --from=access-log-exporter /out/access-log-exporter ./access-log-exporter
-ADD --chmod=755 https://github.com/M-S-Software-Engineering-AG/container-healthcheck/releases/download/${HEALTHCHECK_VERSION:?}/container-healthcheck-linux-${TARGETARCH}${TARGETVARIANT} ./healthcheck
-COPY certs.tmpl ./certs.tmpl
-COPY crowdsec-ban-page.html ./crowdsec-ban-page.html
 RUN mkdir -p config/dynamic logs
 RUN mkdir -p plugins-local/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin \
     && curl -fsSL https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin/archive/refs/tags/${CROWDSEC_PLUGIN_VERSION:?}.tar.gz \
@@ -80,6 +61,13 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY supervisor.yml /container-supervisor/config.yml
 USER 65532:65532
 WORKDIR /home/nonroot
+
+# Ping on its own entrypoint so the healthcheck works out of the box; `traefik healthcheck` reads the same TRAEFIK_* env.
+ENV TRAEFIK_ENTRYPOINTS_TRAEFIKINTERNAL_ADDRESS=:1234/tcp \
+    TRAEFIK_PING=true \
+    TRAEFIK_PING_ENTRYPOINT=traefikinternal
+HEALTHCHECK --interval=10s --timeout=3s --retries=3 --start-period=10s \
+    CMD ["/home/nonroot/traefik", "healthcheck"]
 
 EXPOSE 80 443
 ENTRYPOINT ["/home/nonroot/container-supervisor"]

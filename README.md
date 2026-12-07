@@ -1,9 +1,8 @@
 # rootless-containers-traefik
 
 [Traefik](https://traefik.io/) on `scratch` — the release binary, a CA bundle
-and nothing else, plus an optional watcher that keeps Traefik's certificates in
-sync with a directory another process writes to and an optional exporter that
-ships the access log to [CrowdSec](https://www.crowdsec.net/).
+and nothing else, plus an optional exporter that ships the access log to
+[CrowdSec](https://www.crowdsec.net/).
 
 ## How it differs from `traefik`
 
@@ -45,8 +44,6 @@ A static configuration file is `TRAEFIK_CONFIGFILE`, not `--configFile`.
 | --- | --- | --- |
 | Traefik | [traefik/traefik](https://github.com/traefik/traefik) | `TRAEFIK_VERSION` |
 | container-supervisor | [container-supervisor](https://github.com/M-S-Software-Engineering-AG/container-supervisor) | `SUPERVISOR_VERSION` |
-| healthcheck | [container-healthcheck](https://github.com/M-S-Software-Engineering-AG/container-healthcheck) | `HEALTHCHECK_VERSION` |
-| certwatcher | `certwatcher/` in this repo | built from source with the image |
 | access-log-exporter | `access-log-exporter/` in this repo | built from source with the image |
 | crowdsec-bouncer plugin | [maxlerebourg/crowdsec-bouncer-traefik-plugin](https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin) | `CROWDSEC_PLUGIN_VERSION` |
 | env2yml | [env2yml](https://github.com/M-S-Software-Engineering-AG/env2yml) | `ENV2YML_VERSION` — renders dynamic config from env, [off by default](#generating-dynamic-config-from-env-vars) |
@@ -78,7 +75,7 @@ docker run --rm -p 80:80 \
 configuration (ACME storage, dynamic config files, plugin storage) resolve
 there. `/home/nonroot/config` is an empty directory owned by uid 65532 to mount
 those into; `/home/nonroot/config/dynamic` is a second one, empty unless
-certwatcher is enabled. Mounting over `/home/nonroot` itself hides the binary
+the [`config` process](#generating-dynamic-config-from-env-vars) is enabled. Mounting over `/home/nonroot` itself hides the binary
 and the container will not start.
 
 ACME storage has to be a writable, mounted path owned by uid 65532 — the image
@@ -89,126 +86,6 @@ docker run --rm -p 80:80 -p 443:443 \
   -v acme:/home/nonroot/config \
   -e TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_STORAGE=config/acme.json \
   ...
-```
-
-### certwatcher — certificates from a directory
-
-Traefik cannot load certificates from a directory; it only loads what a dynamic
-configuration names. `certwatcher` closes that gap: it polls a directory of
-certificates and rewrites a dynamic configuration listing every one it finds, so
-a certificate issued or renewed by another process is picked up without a
-restart.
-
-It is **disabled by default**: `supervisor.yml` ships it as `enabled: false`, so
-nothing runs but Traefik until you override that key at container start. It is a
-`type: ticker` process — container-supervisor runs it once at startup and then
-every 5 seconds, and each run scans, writes if needed, and exits. There is no
-filesystem watch: a change is detected by content, not by an inotify event or a
-timestamp, so a rewritten-but-identical certificate does not cause a reload and
-no event can be missed.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `SUPERVISOR_PROCESSES__CERTWATCHER__ENABLED` | `false` | set to `true` to run certwatcher at all |
-| `SUPERVISOR_PROCESSES__CERTWATCHER__TICKER` | `@every 5s` | how often the directory is scanned. The `@every` prefix is mandatory |
-| `CERTWATCHER_CERTS_DIR` | — | directory to watch. Required once enabled; without it the container aborts |
-| `CERTWATCHER_OUTPUT` | `/home/nonroot/config/dynamic/certs.yml` | generated dynamic configuration |
-| `CERTWATCHER_TEMPLATE` | `/home/nonroot/certs.tmpl` | template used to render it |
-
-The directory is walked recursively. Every `<name>.pem` with a sibling
-`<name>.key` becomes one certificate; anything else — `.json` metadata, a `.pem`
-whose key is missing — is skipped. That is the layout the
-[coredns](../coredns/) image's `acmednschallenge` plugin writes under its
-`certificateStorageDisk` path, where `<name>` is the domain and the `.pem` holds
-the chain and the key concatenated. Traefik reads only the certificate blocks
-out of `certFile`, so pointing it at that combined file is fine.
-
-```yaml
-services:
-  traefik:
-    image: ghcr.io/m-s-software-engineering-ag/rootless-containers-traefik:v3.7.9-1.0
-    environment:
-      SUPERVISOR_PROCESSES__CERTWATCHER__ENABLED: "true"
-      CERTWATCHER_CERTS_DIR: /certs
-      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
-      TRAEFIK_PROVIDERS_FILE_DIRECTORY: /home/nonroot/config/dynamic
-      TRAEFIK_PROVIDERS_FILE_WATCH: "true"
-    volumes:
-      - certs:/certs:ro
-    ports:
-      - 443:443
-
-  coredns:
-    image: ghcr.io/m-s-software-engineering-ag/rootless-containers-coredns:v1.14.6-1.0
-    volumes:
-      - certs:/certs
-
-volumes:
-  certs:
-```
-
-`TRAEFIK_PROVIDERS_FILE_WATCH` must be `true` and the provider must point at the
-directory the file is written into — that is what makes the reload happen.
-Renewals are the reason: the generated configuration names the same paths as
-before, but Traefik's file provider reads `certFile`/`keyFile` into the
-configuration *before* comparing it against the running one, so the new bytes
-count as a change and the certificate is swapped in. Rewriting the file is
-therefore the trigger for both new domains and renewals.
-
-Which is why the file is only rewritten when something actually changed. Each run
-hashes every certificate's path and contents into one fingerprint and stamps it
-into the first line of the output as a YAML comment:
-
-```yaml
-# certwatcher 4f3c…
-tls:
-  certificates:
-```
-
-The generated file is its own state — the next run compares that line against
-what it just scanned and exits without writing when they match. A renewal
-changes the certificate's bytes but not its path, so hashing the contents is
-what makes it visible; nothing else in the pipeline would notice. Delete or edit
-that line and the next run rewrites the file.
-
-`CERTWATCHER_OUTPUT` has to land in a directory uid 65532 can write to, so
-certwatcher and a read-only mount of your own dynamic configuration cannot share
-one directory: mounted over `/home/nonroot/config/dynamic` read-only,
-certwatcher logs a write failure on every run and no certificate is ever served
-— it does not abort, so watch for that line. Either mount that volume
-read-write and give uid 65532 write access to it, or keep the two apart — write
-`certs.yml` to `/home/nonroot/config` and mount the read-only configuration on
-`/home/nonroot/config/dynamic` below it:
-
-```yaml
-      CERTWATCHER_OUTPUT: /home/nonroot/config/certs.yml
-      TRAEFIK_PROVIDERS_FILE_DIRECTORY: /home/nonroot/config
-    volumes:
-      - ./dynamic:/home/nonroot/config/dynamic:ro
-```
-
-The file provider reads the directory recursively, so both are picked up. It
-parses every `.yml`, `.yaml` and `.toml` it finds there — `acme.json` is ignored,
-but a static `traefik.yml` mounted into the same directory would be read as
-dynamic configuration; keep it somewhere else.
-
-The private key must be readable by uid 65532. The plugin writes keys `600` by
-default, owned by the CoreDNS user, which Traefik cannot read — issue them as
-`certificateStorageDisk PATH 640 GROUP` with a group both containers share.
-
-To generate something other than a plain certificate list, mount your own
-[`text/template`](https://pkg.go.dev/text/template) over
-`/home/nonroot/certs.tmpl`. It is executed with a slice of `{Cert, Key}` paths,
-sorted, and its output goes below the fingerprint line, which certwatcher writes
-itself:
-
-```
-tls:
-  certificates:
-{{- range . }}
-    - certFile: {{ .Cert }}
-      keyFile: {{ .Key }}
-{{- end }}
 ```
 
 ### access-log-exporter — access logs to CrowdSec
@@ -333,7 +210,7 @@ The variables are read from the container environment, which every process
 inherits. container-supervisor can also scope them to this one process, but only
 from a config file mounted over `/container-supervisor/config.yml` — and that
 file replaces the one in the image, so it has to declare `traefik` and
-`certwatcher` again as well:
+`config` again as well:
 
 ```yaml
 processes:
@@ -458,13 +335,6 @@ http:
 See the plugin's own README for the full option set. To use a different plugin
 version, rebuild with `CROWDSEC_PLUGIN_VERSION=vX.Y.Z docker buildx bake`.
 
-A styled 403 ban page is baked in at `/home/nonroot/crowdsec-ban-page.html`.
-Point the plugin at it to serve it to blocked clients:
-
-```yaml
-          banHTMLFilePath: /home/nonroot/crowdsec-ban-page.html
-```
-
 ### Generating dynamic config from env vars
 
 When mounting a dynamic config file is awkward, `supervisor.yml` ships a `config`
@@ -503,8 +373,7 @@ env2yml's rules: `__` becomes nesting, a numeric segment becomes a list index
 in their own case under the uppercase `TRAEFIKCONFIG_` prefix. It writes the file
 directly (`-out`), and `traefik` `depends_on` it `exit: any`, so when enabled
 Traefik waits for the file and when disabled the step is skipped and startup
-proceeds. It shares the dynamic directory with `certwatcher`, so both can run at
-once. The output lands under `/home/nonroot/config` — if you mount that
+proceeds. The output lands under `/home/nonroot/config` — if you mount that
 read-only, the write fails and, as a `one_shot` left at `on_failure: fail`,
 aborts the start rather than running against a stale file.
 
@@ -559,23 +428,25 @@ thing touching the socket, and it never has to run in this image.
 
 - **No shell.** `docker exec` and shell-form health checks do not work; use
   `docker logs`, Traefik's `ping` and `metrics` endpoints, or the `-debug` image
-  below. A static `healthcheck` binary ships at `/home/nonroot/healthcheck` for a
-  binary-form `HEALTHCHECK`: it does a GET on the URL argument and exits non-zero
-  on anything but `200`. Enable the ping endpoint (`TRAEFIK_PING=true`, served on
-  an entrypoint you expose) and add:
-
-      HEALTHCHECK CMD ["/home/nonroot/healthcheck", "http://localhost:8080/ping"]
-
-  It is shipped but not baked in, because the ping endpoint is opt-in.
+  below.
+- **Healthcheck is built in.** The image runs
+  `HEALTHCHECK CMD ["/home/nonroot/traefik", "healthcheck"]` (every 10s, 3s
+  timeout, 3 retries, 10s start period) and enables ping on
+  its own `traefikinternal` entrypoint at `:1234` (`TRAEFIK_PING=true`,
+  `TRAEFIK_PING_ENTRYPOINT=traefikinternal`,
+  `TRAEFIK_ENTRYPOINTS_TRAEFIKINTERNAL_ADDRESS=:1234/tcp`). `traefik healthcheck`
+  reads the same static configuration, so moving ping elsewhere via those env
+  vars moves the check with it. Traefik ignores `TRAEFIK_*` env once a static
+  config file is used (`TRAEFIK_CONFIGFILE`); such a file has to enable ping
+  itself or the container turns unhealthy. `:1234` is not published; don't
+  route public traffic to it.
 - **Log lines are prefixed.** container-supervisor labels each process's output,
-  so `docker logs` shows `[traefik    ] …` and `[certwatcher] …` rather than
-  stock Traefik format. Anything parsing the logs has to strip the prefix,
-  echoed access lines (`[accesslog   ]`) included. The two 5s tickers
-  (`certwatcher`, `accesslog`) each set `loglevel: warn` in `supervisor.yml`, which
-  mutes the supervisor's own `INF starting process` / `process exited
-  successfully` lifecycle lines for those processes (noise every 5s) without
-  touching their own output or the `traefik` service's INF logs. Override per
-  process with `SUPERVISOR_PROCESSES__CERTWATCHER__LOGLEVEL` /
+  so `docker logs` shows `[traefik    ] …` rather than stock Traefik format.
+  Anything parsing the logs has to strip the prefix, echoed access lines
+  (`[accesslog   ]`) included. The 5s `accesslog` ticker sets `loglevel: warn` in
+  `supervisor.yml`, which mutes the supervisor's own `INF starting process` /
+  `process exited successfully` lifecycle lines for it (noise every 5s) without
+  touching its own output or the `traefik` service's INF logs. Override with
   `SUPERVISOR_PROCESSES__ACCESSLOG__LOGLEVEL` (`info` restores them).
 - **No timezone database.** Go falls back to UTC, so logs and time-based
   middleware are in UTC regardless of `TZ`.
@@ -619,7 +490,7 @@ CI uses the shared
 
 | Workflow | Runs | Does |
 | --- | --- | --- |
-| `CI` | pull requests | `go vet`/`go test` (`certwatcher`, `access-log-exporter`) and builds every bake target for every platform, no push |
+| `CI` | pull requests | `go vet`/`go test` (`access-log-exporter`) and builds every bake target for every platform, no push |
 | `Auto tag` | push to `main` by the automation bot (Renovate merges), or by hand | when anything outside docs and `.github` changed since the last `<version>-Y.Z` tag: tags the commit with the next `<version>-Y.Z`; after a Renovate merge it waits until no other Renovate PR is pending, so a batch ships as one release. Your own commits ship with the next one, or right away by running it by hand |
 | `Release` | push of a `<version>-Y.Z` tag | builds, Trivy-scans (fails on `HIGH`/`CRITICAL`), pushes (including the rolling `:<version>-Y` image tag), creates the GitHub release |
 | `Daily scan` | daily 08:00 Europe/Zurich | Trivy-scans the published `latest` and `latest-debug` without rebuilding |
@@ -631,8 +502,8 @@ For breaking repackaging, run `Auto tag` by hand with `breaking` ticked to get
 `(Y+1).0`. `IMAGE_REVISION` in `docker-bake.hcl` only tags local builds. The workflow aborts on any tag that isn't
 `<version>-Y`, `<version>-Y.Z` (optionally `-debug`) or `latest[-debug]`.
 
-`certwatcher` and `access-log-exporter` are packages of the repo-root `go.mod`
-(not modules of their own) so the shared `go-pr` check runs their tests.
+`access-log-exporter` is a package of the repo-root `go.mod` (not a module of
+its own) so the shared `go-pr` check runs its tests.
 
 ## Cross-platform builds
 
@@ -645,7 +516,7 @@ docker buildx bake
 | `traefik` | `${REGISTRY}/rootless-containers-traefik:${TRAEFIK_VERSION}-${IMAGE_REVISION}`, `:${TRAEFIK_VERSION}-<Y>`, `:latest` | `linux/amd64`, `linux/arm64`, `linux/arm/v7` |
 | `traefik-debug` | `${REGISTRY}/rootless-containers-traefik:${TRAEFIK_VERSION}-${IMAGE_REVISION}-debug`, `:${TRAEFIK_VERSION}-<Y>-debug`, `:latest-debug` | `linux/amd64`, `linux/arm64`, `linux/arm/v7` |
 
-`REGISTRY`, `TRAEFIK_VERSION`, `SUPERVISOR_VERSION`, `CROWDSEC_PLUGIN_VERSION`, `HEALTHCHECK_VERSION`
+`REGISTRY`, `TRAEFIK_VERSION`, `SUPERVISOR_VERSION`, `CROWDSEC_PLUGIN_VERSION`
 and `IMAGE_REVISION` (default `0.0`, set by CI on release) are bake variables — override any from the
 environment (`TRAEFIK_VERSION=v3.7.8 docker buildx bake …`).
 
@@ -655,8 +526,8 @@ The upstream release tarball is named
 publishes its assets under the same suffix. Neither is emulated: the download
 stage runs on `$BUILDPLATFORM` and only unpacks.
 
-`certwatcher` and `access-log-exporter` are the two things built rather than
-downloaded. Their stages are pinned to `$BUILDPLATFORM` too and Go is pointed at
-`$TARGETOS`/`$TARGETARCH`/`$TARGETVARIANT`, so they cross-compile without
+`access-log-exporter` is the one thing built rather than downloaded. Its stage
+is pinned to `$BUILDPLATFORM` too and Go is pointed at
+`$TARGETOS`/`$TARGETARCH`/`$TARGETVARIANT`, so it cross-compiles without
 emulation as well. Adding a platform to `docker-bake.hcl` is enough as long as
 Traefik and container-supervisor both publish a binary for it.

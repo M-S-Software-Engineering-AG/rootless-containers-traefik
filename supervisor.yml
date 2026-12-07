@@ -11,13 +11,6 @@ processes:
       config:
         exit: success
         ignore_exit_when_disabled: true
-  certwatcher:
-    path: /home/nonroot/certwatcher
-    type: ticker
-    ticker: "@every 5s"
-    run_at_start: true
-    enabled: false
-    loglevel: warn
   accesslog:
     path: /home/nonroot/access-log-exporter
     type: ticker

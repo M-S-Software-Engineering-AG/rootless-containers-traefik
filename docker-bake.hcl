@@ -22,11 +22,6 @@ variable "ENV2YML_VERSION" {
   default = "v1.2.3"
 }
 
-# renovate: datasource=github-releases depName=M-S-Software-Engineering-AG/container-healthcheck
-variable "HEALTHCHECK_VERSION" {
-  default = "v1.0.0"
-}
-
 # Set by the release workflow from the git tags; this default only tags local builds.
 variable "IMAGE_REVISION" {
   default = "0.0"
@@ -45,7 +40,6 @@ target "traefik" {
     SUPERVISOR_VERSION      = SUPERVISOR_VERSION
     CROWDSEC_PLUGIN_VERSION = CROWDSEC_PLUGIN_VERSION
     ENV2YML_VERSION         = ENV2YML_VERSION
-    HEALTHCHECK_VERSION     = HEALTHCHECK_VERSION
   }
   tags       = [
     "${REGISTRY}/rootless-containers-traefik:${TRAEFIK_VERSION}-${IMAGE_REVISION}",
