@@ -4,7 +4,7 @@ variable "REGISTRY" {
 
 # renovate: datasource=github-releases depName=traefik/traefik
 variable "TRAEFIK_VERSION" {
-  default = "v3.8.0"
+  default = "v3.8.1"
 }
 
 # renovate: datasource=github-releases depName=M-S-Software-Engineering-AG/container-supervisor
