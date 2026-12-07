@@ -26,7 +26,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
-    libcap2-bin
+    libcap2-bin \
+    tzdata
 
 WORKDIR /traefik_temp
 
@@ -58,6 +59,7 @@ RUN mkdir -p /busybox_root/bin \
 FROM scratch AS final
 COPY --from=build --chown=65532:65532 /traefik_temp/ /home/nonroot/
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /usr/share/zoneinfo/ /usr/share/zoneinfo/
 COPY supervisor.yml /container-supervisor/config.yml
 USER 65532:65532
 WORKDIR /home/nonroot

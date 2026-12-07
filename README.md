@@ -448,8 +448,9 @@ thing touching the socket, and it never has to run in this image.
   `process exited successfully` lifecycle lines for it (noise every 5s) without
   touching its own output or the `traefik` service's INF logs. Override with
   `SUPERVISOR_PROCESSES__ACCESSLOG__LOGLEVEL` (`info` restores them).
-- **No timezone database.** Go falls back to UTC, so logs and time-based
-  middleware are in UTC regardless of `TZ`.
+- **UTC unless `TZ` is set.** `/usr/share/zoneinfo` is included, so
+  `TZ=Europe/Zurich` switches logs and time-based middleware to local time. An
+  unknown zone name falls back to UTC silently.
 - **No `/etc/passwd`.** The container runs as numeric uid/gid `65532`, which is
   all Traefik needs; anything resolving the user by name sees none.
 - `/etc/ssl/certs/ca-certificates.crt` is present, so ACME and TLS to backends
@@ -482,52 +483,3 @@ downloaded, so the two can't drift), `Y.Z` is `IMAGE_REVISION` — `Y` for
 breaking repackaging of the same Traefik, `Z` for fixes that don't.
 `<version>-Y` is a rolling tag that always points at the newest `Z` of that
 revision. `latest` follows the newest release.
-
-## Releases
-
-CI uses the shared
-[ci-workflows](https://github.com/M-S-Software-Engineering-AG/ci-workflows):
-
-| Workflow | Runs | Does |
-| --- | --- | --- |
-| `CI` | pull requests | `go vet`/`go test` (`access-log-exporter`) and builds every bake target for every platform, no push |
-| `Auto tag` | push to `main` by the automation bot (Renovate merges), or by hand | when anything outside docs and `.github` changed since the last `<version>-Y.Z` tag: tags the commit with the next `<version>-Y.Z`; after a Renovate merge it waits until no other Renovate PR is pending, so a batch ships as one release. Your own commits ship with the next one, or right away by running it by hand |
-| `Release` | push of a `<version>-Y.Z` tag | builds, Trivy-scans (fails on `HIGH`/`CRITICAL`), pushes (including the rolling `:<version>-Y` image tag), creates the GitHub release |
-| `Daily scan` | daily 08:00 Europe/Zurich | Trivy-scans the published `latest` and `latest-debug` without rebuilding |
-| `Renovate` | every 2 h | bumps the `# renovate:` pinned versions in `docker-bake.hcl` |
-
-Every change to the image is released and the workflow picks `Y.Z` from the
-git tags: a new `TRAEFIK_VERSION` starts at `1.0`, any other change bumps `Z`.
-For breaking repackaging, run `Auto tag` by hand with `breaking` ticked to get
-`(Y+1).0`. `IMAGE_REVISION` in `docker-bake.hcl` only tags local builds. The workflow aborts on any tag that isn't
-`<version>-Y`, `<version>-Y.Z` (optionally `-debug`) or `latest[-debug]`.
-
-`access-log-exporter` is a package of the repo-root `go.mod` (not a module of
-its own) so the shared `go-pr` check runs its tests.
-
-## Cross-platform builds
-
-```sh
-docker buildx bake
-```
-
-| Target | Tag | Platforms |
-| --- | --- | --- |
-| `traefik` | `${REGISTRY}/rootless-containers-traefik:${TRAEFIK_VERSION}-${IMAGE_REVISION}`, `:${TRAEFIK_VERSION}-<Y>`, `:latest` | `linux/amd64`, `linux/arm64`, `linux/arm/v7` |
-| `traefik-debug` | `${REGISTRY}/rootless-containers-traefik:${TRAEFIK_VERSION}-${IMAGE_REVISION}-debug`, `:${TRAEFIK_VERSION}-<Y>-debug`, `:latest-debug` | `linux/amd64`, `linux/arm64`, `linux/arm/v7` |
-
-`REGISTRY`, `TRAEFIK_VERSION`, `SUPERVISOR_VERSION`, `CROWDSEC_PLUGIN_VERSION`
-and `IMAGE_REVISION` (default `0.0`, set by CI on release) are bake variables — override any from the
-environment (`TRAEFIK_VERSION=v3.7.8 docker buildx bake …`).
-
-The upstream release tarball is named
-`traefik_<version>_linux_<arch>.tar.gz`, where `<arch>` is
-`$TARGETARCH$TARGETVARIANT` — `amd64`, `arm64`, `armv7`. container-supervisor
-publishes its assets under the same suffix. Neither is emulated: the download
-stage runs on `$BUILDPLATFORM` and only unpacks.
-
-`access-log-exporter` is the one thing built rather than downloaded. Its stage
-is pinned to `$BUILDPLATFORM` too and Go is pointed at
-`$TARGETOS`/`$TARGETARCH`/`$TARGETVARIANT`, so it cross-compiles without
-emulation as well. Adding a platform to `docker-bake.hcl` is enough as long as
-Traefik and container-supervisor both publish a binary for it.
