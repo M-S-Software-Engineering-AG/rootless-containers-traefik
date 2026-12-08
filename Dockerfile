@@ -64,13 +64,6 @@ COPY supervisor.yml /container-supervisor/config.yml
 USER 65532:65532
 WORKDIR /home/nonroot
 
-# Ping on its own entrypoint so the healthcheck works out of the box; `traefik healthcheck` reads the same TRAEFIK_* env.
-ENV TRAEFIK_ENTRYPOINTS_TRAEFIKINTERNAL_ADDRESS=:1234/tcp \
-    TRAEFIK_PING=true \
-    TRAEFIK_PING_ENTRYPOINT=traefikinternal
-HEALTHCHECK --interval=10s --timeout=3s --retries=3 --start-period=10s \
-    CMD ["/home/nonroot/traefik", "healthcheck"]
-
 EXPOSE 80 443
 ENTRYPOINT ["/home/nonroot/container-supervisor"]
 

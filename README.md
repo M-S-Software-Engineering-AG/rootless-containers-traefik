@@ -429,17 +429,27 @@ thing touching the socket, and it never has to run in this image.
 - **No shell.** `docker exec` and shell-form health checks do not work; use
   `docker logs`, Traefik's `ping` and `metrics` endpoints, or the `-debug` image
   below.
-- **Healthcheck is built in.** The image runs
-  `HEALTHCHECK CMD ["/home/nonroot/traefik", "healthcheck"]` (every 10s, 3s
-  timeout, 3 retries, 10s start period) and enables ping on
-  its own `traefikinternal` entrypoint at `:1234` (`TRAEFIK_PING=true`,
-  `TRAEFIK_PING_ENTRYPOINT=traefikinternal`,
-  `TRAEFIK_ENTRYPOINTS_TRAEFIKINTERNAL_ADDRESS=:1234/tcp`). `traefik healthcheck`
-  reads the same static configuration, so moving ping elsewhere via those env
-  vars moves the check with it. Traefik ignores `TRAEFIK_*` env once a static
-  config file is used (`TRAEFIK_CONFIGFILE`); such a file has to enable ping
-  itself or the container turns unhealthy. `:1234` is not published; don't
-  route public traffic to it.
+- **No built-in healthcheck.** `HEALTHCHECK` is Docker-specific, so the image
+  ships none. To add one, enable ping and run `traefik healthcheck` (exec form,
+  no shell), e.g. in Compose:
+
+  ```yaml
+  environment:
+    TRAEFIK_PING: "true"
+  healthcheck:
+    test: ["CMD", "/home/nonroot/traefik", "healthcheck"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 10s
+  ```
+
+  `traefik healthcheck` reads the same `TRAEFIK_*` env as Traefik, so it finds
+  ping wherever you put it (default: the `traefik` entrypoint, `:8080`; move it
+  with `TRAEFIK_PING_ENTRYPOINT`). With a static config file
+  (`TRAEFIK_CONFIGFILE`) Traefik ignores `TRAEFIK_*` env, so enable ping in
+  that file. Kubernetes can use the same command as an `exec` probe, or an
+  `httpGet` probe on `/ping`.
 - **Log lines are prefixed.** container-supervisor labels each process's output,
   so `docker logs` shows `[traefik    ] …` rather than stock Traefik format.
   Anything parsing the logs has to strip the prefix, echoed access lines
