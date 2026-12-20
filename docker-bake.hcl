@@ -9,7 +9,7 @@ variable "TRAEFIK_VERSION" {
 
 # renovate: datasource=github-releases depName=M-S-Software-Engineering-AG/container-supervisor
 variable "SUPERVISOR_VERSION" {
-  default = "v1.11.7"
+  default = "v1.12.0"
 }
 
 # renovate: datasource=github-releases depName=maxlerebourg/crowdsec-bouncer-traefik-plugin
